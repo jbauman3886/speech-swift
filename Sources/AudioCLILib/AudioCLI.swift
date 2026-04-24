@@ -18,6 +18,7 @@ public struct AudioCLI: ParsableCommand {
             SeparateCommand.self,
             KokoroCommand.self,
             Qwen3TTSCoreMLCommand.self,
+            VibeVoiceCommand.self,
             WakeCommand.self,
         ]
     )
