@@ -61,8 +61,17 @@ conditioning KV cache + hidden states for a specific speaker:
 
 Loading a voice cache is instantaneous at runtime. Example caches ship at
 [mzbac/vibevoice.swift](https://github.com/mzbac/vibevoice.swift/tree/main/voice_cache)
-(MIT). Caches can be produced offline by running reference audio through the
-encoder path.
+(MIT). Mint your own from any reference audio + transcript via
+`VibeVoiceTTSModel.encodeAndSaveVoice(...)` or the CLI:
+
+```bash
+audio vibevoice-encode-voice reference.wav "exact transcript" \
+    --output voices/my-voice.safetensors
+```
+
+The encoder runs the audio through `acoustic_tokenizer.encode` and the
+transcript through both LMs, capturing per-layer KV caches and hidden
+states. Encoding is fast: a 17-second clip on M2 Max takes ~2 s.
 
 ## Model parameters (Realtime-0.5B)
 

@@ -45,7 +45,7 @@ warm runs are faster. Numbers are single-shot measurements, not amortized.
 | Realtime-0.5B BF16 | ✅ Measured · `microsoft/VibeVoice-Realtime-0.5B` |
 | Realtime-0.5B INT4 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT4` |
 | Realtime-0.5B INT8 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT8` |
-| 1.5B INT4 | ⏳ Uploading · `aufklarer/VibeVoice-1.5B-MLX-INT4` |
+| 1.5B INT4 | ✅ Uploaded · `aufklarer/VibeVoice-1.5B-MLX-INT4` (2.18 GB) |
 | 1.5B INT8 | ⏳ Pending |
 
 ## Reproduction

@@ -55,6 +55,29 @@ let b = try await tts.generate(text: "Second line.")
 Example caches (MIT-licensed):
 [mzbac/vibevoice.swift/voice_cache](https://github.com/mzbac/vibevoice.swift/tree/main/voice_cache).
 
+### Mint a voice cache from reference audio
+
+```swift
+let url = try tts.encodeAndSaveVoice(
+    referenceAudio: pcm24k,            // [Float] mono samples
+    sampleRate: 24000,
+    transcript: "actual words spoken in the audio",
+    to: URL(fileURLWithPath: "voices/my-voice.safetensors")
+)
+// `tts` now has the new voice loaded.
+```
+
+Or via the CLI:
+
+```bash
+audio vibevoice-encode-voice reference.wav "actual transcript" \
+    --output voices/my-voice.safetensors
+```
+
+The encoder runs the audio through `acoustic_tokenizer.encode` and the
+transcript through both LMs, capturing per-layer KV caches and hidden
+states. Encoding is fast (a 17-second clip encodes in ~2 s on M2 Max).
+
 ## Streaming
 
 `VibeVoiceTTSModel` inherits the default `SpeechGenerationModel.generateStream`
@@ -77,6 +100,11 @@ audio vibevoice "Long paragraph ..." \
   --long-form \
   --max-tokens 4000 \
   --output episode.wav
+
+# Mint a voice cache from a recording
+audio vibevoice-encode-voice reference.wav \
+  "exact transcript of the recording" \
+  --output voices/my-voice.safetensors
 ```
 
 Common flags: `--steps` (DPM-Solver steps), `--cfg` (guidance scale),

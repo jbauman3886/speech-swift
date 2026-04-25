@@ -173,6 +173,161 @@ public final class VibeVoiceTTSModel {
         return flat.asArray(Float.self)
     }
 
+    // MARK: - Voice cache creation
+
+    /// Mint a voice cache from a reference audio recording + its transcript.
+    ///
+    /// Returns the cache as a tensor dict matching the format read by
+    /// `loadVoice(from:)`. Save it via `saveVoiceCache(_:to:)`.
+    ///
+    /// The transcript should be the actual words spoken in `referenceAudio`.
+    /// Audio is resampled to 24 kHz mono internally.
+    ///
+    /// - Parameters:
+    ///   - referenceAudio: 1D PCM samples (mono).
+    ///   - sampleRate: Source rate; resampled to 24 kHz if different.
+    ///   - transcript: The text the speaker is saying in the audio.
+    public func encodeVoice(
+        referenceAudio: [Float],
+        sampleRate: Int = 24000,
+        transcript: String
+    ) throws -> [String: MLXArray] {
+        let audio: [Float]
+        if sampleRate != AudioConstants.sampleRate {
+            audio = AudioFileLoader.resample(
+                referenceAudio,
+                from: sampleRate,
+                to: AudioConstants.sampleRate
+            )
+        } else {
+            audio = referenceAudio
+        }
+        guard !audio.isEmpty else {
+            throw VibeVoiceError.modelNotInitialized(component: "reference audio is empty")
+        }
+
+        inference.resetCaches()
+
+        // 1) Tokenize transcript and run text through both LMs.
+        let textIds = tokenizer.encode(text: transcript + "\n", addSpecialTokens: false)
+        guard !textIds.isEmpty else {
+            throw VibeVoiceError.modelNotInitialized(component: "transcript tokenized to empty")
+        }
+        let textTokens = MLXArray(textIds.map { Int32($0) }).reshaped([1, textIds.count])
+
+        let lmHidden = inference.forwardLM(inputIds: textTokens, cache: &inference.lmCache)
+        inference.lmLastHidden = lmHidden
+
+        let textMask = MLXArray.ones([1, textIds.count], dtype: .int32)
+        let textTtsHidden = inference.forwardTTSLM(
+            inputIds: textTokens,
+            lmHiddenState: lmHidden,
+            ttsTextMask: textMask,
+            cache: &inference.ttsLmCache
+        )
+        var accumTtsLmHidden = textTtsHidden  // accumulate full TTS-LM history
+
+        // 2) Encode reference audio → scaled latents.
+        let audioArr = MLXArray(audio).reshaped([1, audio.count])
+        let scaledLatents = inference.model.acousticTokenizer.encode(audioArr)
+        // Scaled-domain → raw-domain (acoustic_connector input space).
+        let rawLatents = (scaledLatents + inference.model.speechBiasFactor) * inference.model.speechScalingFactor
+        eval(rawLatents)
+
+        // 3) Push each speech latent through the TTS LM (one at a time).
+        let numLatents = rawLatents.dim(1)
+        for i in 0..<numLatents {
+            let oneLatent = rawLatents[0..., i...(i), 0...]  // [1, 1, vae_dim]
+            let acousticEmbed = inference.model.acousticConnector(oneLatent)
+            let stepHidden = inference.forwardTTSLMWithAcoustic(
+                acousticEmbed: acousticEmbed,
+                cache: &inference.ttsLmCache
+            )
+            accumTtsLmHidden = concatenated([accumTtsLmHidden, stepHidden], axis: 1)
+        }
+        eval(accumTtsLmHidden)
+        inference.ttsLmLastHidden = accumTtsLmHidden
+
+        // 4) Negative path: a single TokenConstants.negativeTextId, no audio.
+        let negToken = MLXArray([Int32(TokenConstants.negativeTextId)]).reshaped([1, 1])
+        let negLmHidden = inference.forwardLM(inputIds: negToken, cache: &inference.negLmCache)
+        let negTextMask = MLXArray.ones([1, 1], dtype: .int32)
+        let negTtsHidden = inference.forwardTTSLM(
+            inputIds: negToken,
+            lmHiddenState: negLmHidden,
+            ttsTextMask: negTextMask,
+            cache: &inference.negTtsLmCache
+        )
+        eval(negTtsHidden)
+        inference.negTtsLmLastHidden = negTtsHidden
+
+        // 5) Build the dict.
+        var out: [String: MLXArray] = [:]
+        out["lm_hidden"] = lmHidden
+        out["tts_lm_hidden"] = accumTtsLmHidden
+        out["neg_tts_lm_hidden"] = negTtsHidden
+
+        for (idx, c) in inference.lmCache.enumerated() {
+            if let (k, v) = sliceCache(c) {
+                out["lm_key_\(idx)"] = k
+                out["lm_value_\(idx)"] = v
+            }
+        }
+        for (idx, c) in inference.ttsLmCache.enumerated() {
+            if let (k, v) = sliceCache(c) {
+                out["tts_lm_key_\(idx)"] = k
+                out["tts_lm_value_\(idx)"] = v
+            }
+        }
+        for (idx, c) in inference.negLmCache.enumerated() {
+            if let (k, v) = sliceCache(c) {
+                out["neg_lm_key_\(idx)"] = k
+                out["neg_lm_value_\(idx)"] = v
+            }
+        }
+        for (idx, c) in inference.negTtsLmCache.enumerated() {
+            if let (k, v) = sliceCache(c) {
+                out["neg_tts_lm_key_\(idx)"] = k
+                out["neg_tts_lm_value_\(idx)"] = v
+            }
+        }
+
+        eval(Array(out.values))
+        return out
+    }
+
+    /// Save a previously encoded voice cache to a `.safetensors` file.
+    public func saveVoiceCache(_ cache: [String: MLXArray], to url: URL) throws {
+        try MLX.save(arrays: cache, url: url)
+    }
+
+    /// Convenience: encode + save in one call. Marks the cache loaded so the
+    /// next `generate(text:)` call uses the new voice.
+    @discardableResult
+    public func encodeAndSaveVoice(
+        referenceAudio: [Float],
+        sampleRate: Int = 24000,
+        transcript: String,
+        to url: URL
+    ) throws -> URL {
+        let cache = try encodeVoice(
+            referenceAudio: referenceAudio,
+            sampleRate: sampleRate,
+            transcript: transcript
+        )
+        try saveVoiceCache(cache, to: url)
+        voiceLoaded = true
+        return url
+    }
+
+    private func sliceCache(_ c: KVCacheSimple) -> (MLXArray, MLXArray)? {
+        guard let k = c.keys, let v = c.values, c.offset > 0 else { return nil }
+        // Stored layout: (B, kv_heads, alloc_seq, head_dim). Slice to valid offset.
+        let kSlice = k[0..., 0..., 0..<c.offset, 0...]
+        let vSlice = v[0..., 0..., 0..<c.offset, 0...]
+        return (kSlice, vSlice)
+    }
+
     /// Synthesize speech and yield each acoustic-decoder chunk as it's produced.
     ///
     /// Each yielded `[Float]` is a 24 kHz mono audio chunk (typically 100–250 ms).
