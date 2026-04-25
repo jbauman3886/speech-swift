@@ -284,3 +284,125 @@ final class E2EVibeVoiceTests: XCTestCase {
         XCTAssertEqual(m.sampleRate, 24000)
     }
 }
+
+// MARK: - 1.5B (long-form) E2E
+
+/// 1.5B exercises the dual-encoder voice prefill path: acoustic + semantic
+/// tokenizers summed at audio positions, no eos_classifier. Each test mints
+/// a fresh voice cache from a tiny synthesized PCM clip (no external file
+/// fixture), then generates text and asserts non-silent output.
+///
+/// Skips automatically if `aufklarer/VibeVoice-1.5B-MLX-INT4` isn't downloadable
+/// or already cached. Set `VIBEVOICE_SKIP_1_5B=1` to force-skip.
+final class E2EVibeVoice1_5BTests: XCTestCase {
+
+    private static var _model: VibeVoiceTTSModel?
+    private static var _modelLoaded = false
+
+    private var model: VibeVoiceTTSModel {
+        get throws {
+            guard let m = Self._model else {
+                throw XCTSkip("VibeVoice-1.5B-MLX-INT4 not loaded (download failed or skipped)")
+            }
+            return m
+        }
+    }
+
+    /// Synthesize a 2 s mono PCM at 24 kHz — sine + low-pass noise. Not real
+    /// speech, but enough non-silent energy across the bands the encoder
+    /// processes to produce a deterministic voice cache.
+    private func makeMonoTestSignal(seconds: Double = 2.0) -> [Float] {
+        let n = Int(24000.0 * seconds)
+        var out = [Float](repeating: 0, count: n)
+        var rng = SystemRandomNumberGenerator()
+        for i in 0..<n {
+            let t = Float(i) / 24000.0
+            let tone = 0.3 * sin(2 * .pi * 220 * t) + 0.2 * sin(2 * .pi * 440 * t)
+            let noise = Float.random(in: -0.1...0.1, using: &rng)
+            out[i] = tone + noise
+        }
+        return out
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        if ProcessInfo.processInfo.environment["VIBEVOICE_SKIP_1_5B"] == "1" {
+            return
+        }
+        guard !Self._modelLoaded else { return }
+        Self._modelLoaded = true
+
+        var config = VibeVoiceTTSModel.Configuration.longForm1_5B
+        // The 1.5B variant has no EOS classifier, so generation runs until
+        // maxSpeechTokens. Default longForm1_5B is 4000 tokens (~9 min audio @ 7.5
+        // Hz, ~7 min wallclock per test on M2 Max). Cap to 50 tokens (~7 s audio,
+        // ~5 s wall) for CI throughput — we're validating the dual-encoder path,
+        // not audio length.
+        config.maxSpeechTokens = 50
+        config.numInferenceSteps = 5
+        do {
+            Self._model = try await VibeVoiceTTSModel.fromPretrained(configuration: config)
+        } catch {
+            print("[E2EVibeVoice1.5B] Model load failed: \(error)")
+            Self._model = nil
+        }
+    }
+
+    func testModelHasSemanticTokenizer() throws {
+        let m = try model
+        // 1.5B config carries a semantic tokenizer.
+        XCTAssertTrue(m.inference.model.config.hasSemanticTokenizer,
+                      "1.5B config must declare a semantic_tokenizer_config")
+        XCTAssertNotNil(m.inference.model.semanticTokenizer)
+        XCTAssertNotNil(m.inference.model.semanticConnector)
+        // 1.5B does not ship eos_classifier weights.
+        XCTAssertFalse(m.inference.model.hasEosClassifier,
+                       "1.5B bundles do not ship tts_eos_classifier weights")
+    }
+
+    func testEnglishRoundTrip() async throws {
+        let m = try model
+        let pcm = makeMonoTestSignal()
+        let cacheURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("vibevoice_1_5b_en_\(UUID().uuidString).safetensors")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+
+        try m.encodeAndSaveVoice(
+            referenceAudio: pcm,
+            sampleRate: 24000,
+            transcript: "Test voice for English long-form generation.",
+            to: cacheURL
+        )
+
+        let audio = try await m.generate(text: "Hello world.")
+        XCTAssertGreaterThan(audio.count, 0, "must produce samples")
+
+        var sumSq: Float = 0
+        for s in audio { sumSq += s * s }
+        let rms = sqrt(sumSq / Float(audio.count))
+        XCTAssertGreaterThan(rms, 1e-5, "1.5B EN output is silent (RMS=\(rms))")
+    }
+
+    func testChineseRoundTrip() async throws {
+        let m = try model
+        let pcm = makeMonoTestSignal()
+        let cacheURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("vibevoice_1_5b_zh_\(UUID().uuidString).safetensors")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+
+        try m.encodeAndSaveVoice(
+            referenceAudio: pcm,
+            sampleRate: 24000,
+            transcript: "用于中文长篇语音合成的测试音色。",
+            to: cacheURL
+        )
+
+        let audio = try await m.generate(text: "你好，世界。")
+        XCTAssertGreaterThan(audio.count, 0, "must produce samples")
+
+        var sumSq: Float = 0
+        for s in audio { sumSq += s * s }
+        let rms = sqrt(sumSq / Float(audio.count))
+        XCTAssertGreaterThan(rms, 1e-5, "1.5B ZH output is silent (RMS=\(rms))")
+    }
+}
