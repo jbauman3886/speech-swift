@@ -172,4 +172,38 @@ public final class VibeVoiceTTSModel {
         let flat = audio.reshaped([-1])
         return flat.asArray(Float.self)
     }
+
+    /// Synthesize speech and yield each acoustic-decoder chunk as it's produced.
+    ///
+    /// Each yielded `[Float]` is a 24 kHz mono audio chunk (typically 100–250 ms).
+    /// Wire this into `AudioCommon.StreamingAudioPlayer.scheduleChunk(_:)` for
+    /// play-while-generating UX.
+    ///
+    /// Requires a voice cache to be loaded first via `loadVoice(from:)`.
+    public func generateChunkStream(text: String) -> AsyncThrowingStream<[Float], Error> {
+        AsyncThrowingStream { continuation in
+            Task {
+                do {
+                    guard voiceLoaded else {
+                        throw VibeVoiceError.voiceCacheNotLoaded
+                    }
+                    let ids = tokenizer.encode(text: text + "\n", addSpecialTokens: false)
+                    let int32Ids = ids.map { Int32($0) }
+                    let tokenIds = MLXArray(int32Ids).reshaped([1, int32Ids.count])
+
+                    try inference.generateWithVoiceCacheStream(
+                        tokenIds: tokenIds,
+                        maxSpeechTokens: configuration.maxSpeechTokens
+                    ) { chunk in
+                        // chunk shape: [B, 1, samples]; flatten to [Float].
+                        let samples = chunk.reshaped([-1]).asArray(Float.self)
+                        continuation.yield(samples)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
 }

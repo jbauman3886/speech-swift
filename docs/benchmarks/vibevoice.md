@@ -20,20 +20,23 @@
 
 Measurement via `audio vibevoice --verbose` which reports duration, elapsed time, and RTF (real-time factor).
 
-## Expected results
+## Measured
 
-Upstream reports **RTF ≈ 0.2** for the 1.5B variant (GPU reference). On M2 Max we expect:
+| Variant | Audio | Elapsed | RTF | RTFx | Notes |
+|---|---|---|---|---|---|
+| **Realtime-0.5B BF16** | 17.07 s | 11.56 s | **0.68** | **1.48×** | Source weights, M2 Max, 20 DPM-Solver steps, cold first run includes model load |
 
-| Variant | Expected RTF | Notes |
-|---|---|---|
-| Realtime-0.5B BF16 | 0.15 – 0.25 | MLX on M2 Max GPU |
-| Realtime-0.5B INT4 | 0.10 – 0.20 | Qwen2 backbone is INT4, diffusion head FP16 |
-| 1.5B BF16 | 0.25 – 0.40 | 3× more Qwen2 params, diffusion step cost grows linearly |
-| 1.5B INT4 | 0.20 – 0.30 | Main gain: reduced memory pressure |
+Single-run measurement on Apple M2 Max, 64 GB, macOS 15, release build with compiled metallib. 280-character English prompt → 17 s of audio at 24 kHz mono. First-run timing includes download + compile; warm runs are faster.
 
-Actual measurements will land once the Apple Silicon bundle is published and weights are downloaded for a full round trip. Until then, expected ranges are derived from:
-- Upstream paper's A100 numbers
-- Ratio of Kokoro-82M (`RTF 0.05` on M2 Max) and Qwen3-TTS (`RTF 0.5–0.6`) as bracketing references
+INT4 / 1.5B numbers will land once those bundles are published to `aufklarer/...` (tracked in `models/vibevoice/export/convert.py`).
+
+| Variant | Status |
+|---|---|
+| Realtime-0.5B BF16 | ✅ Measured (above) |
+| Realtime-0.5B INT4 | ⏳ Bundle pending upload |
+| Realtime-0.5B INT8 | ⏳ Bundle pending upload |
+| 1.5B BF16 | ⏳ Upstream HF currently restricted |
+| 1.5B INT4 | ⏳ Bundle pending upload |
 
 ## Reproduction
 
@@ -76,8 +79,8 @@ The acoustic tokenizer + diffusion head stay FP16 regardless of the backbone qua
 | Kokoro-82M | CoreML ANE | 82M | ~0.05 | Short iOS-native |
 | Qwen3-TTS | MLX | 7B | ~0.55 | Multilingual streaming |
 | CosyVoice3 | MLX | 7B | ~0.45 | Voice cloning, emotion |
-| **VibeVoice Realtime-0.5B** | **MLX** | **500M** | **~0.15** | **Low-latency EN/ZH** |
-| **VibeVoice 1.5B** | **MLX** | **1.5B** | **~0.25** | **Long-form up to 90 min** |
+| **VibeVoice Realtime-0.5B (BF16)** | **MLX** | **500M** | **0.68** | **Long-form EN/ZH** |
+| **VibeVoice 1.5B** | **MLX** | **1.5B** | **TBM** | **Long-form up to 90 min** |
 
 ## Limitations
 

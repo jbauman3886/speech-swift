@@ -349,15 +349,47 @@ public class VibeVoiceStreamInference {
 
     /// Generate audio from tokenized text using the pre-loaded voice cache.
     ///
-    /// Runs the alternating (text-window → speech-window) loop and accumulates
-    /// decoded audio chunks into a single `[1, 1, samples]` MLXArray. For
-    /// streaming consumption (play while generating), call via the top-level
-    /// `VibeVoiceTTSModel.generateStream(text:language:)` which is driven by
-    /// the default `SpeechGenerationModel` extension.
+    /// Accumulates all chunks into a single `[1, 1, samples]` MLXArray. For
+    /// chunk-streaming (play while generating), use `generateWithVoiceCacheStream`.
     public func generateWithVoiceCache(
         tokenIds ttsTextIds: MLXArray,
         maxSpeechTokens: Int = 500
     ) throws -> MLXArray {
+        var audioChunks: [MLXArray] = []
+        try generateWithVoiceCacheCore(
+            tokenIds: ttsTextIds,
+            maxSpeechTokens: maxSpeechTokens
+        ) { chunk in
+            audioChunks.append(chunk)
+        }
+        if audioChunks.isEmpty {
+            return MLXArray.zeros([ttsTextIds.dim(0), 1, 0])
+        }
+        return concatenated(audioChunks, axis: -1)
+    }
+
+    /// Generate audio from tokenized text and emit each acoustic-decoder chunk
+    /// via the callback as it's produced. Use this for play-while-generating
+    /// integrations (e.g. `AudioCommon.StreamingAudioPlayer.scheduleChunk(_:)`).
+    public func generateWithVoiceCacheStream(
+        tokenIds ttsTextIds: MLXArray,
+        maxSpeechTokens: Int = 500,
+        onChunk: (MLXArray) -> Void
+    ) throws {
+        try generateWithVoiceCacheCore(
+            tokenIds: ttsTextIds,
+            maxSpeechTokens: maxSpeechTokens,
+            onChunk: onChunk
+        )
+    }
+
+    /// Core inference loop. `onChunk` is called once per produced audio chunk
+    /// (shape `[B, 1, samples]`).
+    private func generateWithVoiceCacheCore(
+        tokenIds ttsTextIds: MLXArray,
+        maxSpeechTokens: Int,
+        onChunk: (MLXArray) -> Void
+    ) throws {
         guard ttsLmLastHidden != nil, negTtsLmLastHidden != nil else {
             throw VibeVoiceError.voiceCacheNotLoaded
         }
@@ -366,7 +398,6 @@ public class VibeVoiceStreamInference {
         let totalTextTokens = ttsTextIds.dim(1)
         let acousticCache = StreamingConvCache()
 
-        var audioChunks: [MLXArray] = []
         var textWindowIndex = 0
         var totalGeneratedSpeech = 0
         var finished = false
@@ -426,7 +457,7 @@ public class VibeVoiceStreamInference {
                 let scaledLatent = speechLatent / model.speechScalingFactor - model.speechBiasFactor
                 let audioChunk = model.acousticTokenizer.decode(scaledLatent, cache: acousticCache, useCache: true)
                 eval(audioChunk)
-                audioChunks.append(audioChunk)
+                onChunk(audioChunk)
 
                 let acousticEmbed = model.acousticConnector(speechLatent)
                 ttsLmLastHidden = forwardTTSLMWithAcoustic(
@@ -452,11 +483,7 @@ public class VibeVoiceStreamInference {
                 if totalGeneratedSpeech >= maxSpeechTokens { finished = true }
             }
         }
-
-        if audioChunks.isEmpty {
-            return MLXArray.zeros([batchSize, 1, 0])
-        }
-        return concatenated(audioChunks, axis: -1)
+        _ = batchSize  // silence unused-warning when no chunks emitted
     }
 
     public func generate(tokenIds ttsTextIds: MLXArray, maxSpeechTokens: Int = 500) throws -> MLXArray {
