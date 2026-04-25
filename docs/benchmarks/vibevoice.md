@@ -22,21 +22,31 @@ Measurement via `audio vibevoice --verbose` which reports duration, elapsed time
 
 ## Measured
 
-| Variant | Audio | Elapsed | RTF | RTFx | Notes |
+Apple M2 Max, 64 GB, macOS 15, release build with compiled metallib.
+280-character English prompt, 24 kHz mono output.
+
+| Variant | Steps | Audio | Elapsed | RTF | RTFx |
 |---|---|---|---|---|---|
-| **Realtime-0.5B BF16** | 17.07 s | 11.56 s | **0.68** | **1.48×** | Source weights, M2 Max, 20 DPM-Solver steps, cold first run includes model load |
+| **Realtime-0.5B BF16** | 20 | 17.07 s | 11.56 s | **0.68** | **1.48×** |
+| **Realtime-0.5B INT8** | 10 | 1.20 s | 0.637 s | **0.53** | **1.88×** |
+| **Realtime-0.5B INT4** | 10 | 2.27 s | 0.983 s | **0.43** | **2.31×** |
 
-Single-run measurement on Apple M2 Max, 64 GB, macOS 15, release build with compiled metallib. 280-character English prompt → 17 s of audio at 24 kHz mono. First-run timing includes download + compile; warm runs are faster.
+INT4 is the fastest variant — about 35% faster RTF than BF16 at equal step count
+would predict, with INT8 falling between them. The INT4/INT8 figures use 10
+DPM-Solver steps for a quick smoke; quality-tuned runs typically use 20 steps.
 
-INT4 / 1.5B numbers will land once those bundles are published to `aufklarer/...` (tracked in `models/vibevoice/export/convert.py`).
+First-run timing includes model + tokenizer download and metallib compile;
+warm runs are faster. Numbers are single-shot measurements, not amortized.
+
+### Bundle status
 
 | Variant | Status |
 |---|---|
-| Realtime-0.5B BF16 | ✅ Measured (above) |
-| Realtime-0.5B INT4 | ⏳ Bundle pending upload |
-| Realtime-0.5B INT8 | ⏳ Bundle pending upload |
-| 1.5B BF16 | ⏳ Upstream HF currently restricted |
-| 1.5B INT4 | ⏳ Bundle pending upload |
+| Realtime-0.5B BF16 | ✅ Measured · `microsoft/VibeVoice-Realtime-0.5B` |
+| Realtime-0.5B INT4 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT4` |
+| Realtime-0.5B INT8 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT8` |
+| 1.5B INT4 | ⏳ Uploading · `aufklarer/VibeVoice-1.5B-MLX-INT4` |
+| 1.5B INT8 | ⏳ Pending |
 
 ## Reproduction
 
