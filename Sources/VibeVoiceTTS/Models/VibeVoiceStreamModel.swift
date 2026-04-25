@@ -42,6 +42,11 @@ public struct VibeVoiceConfiguration: Codable {
     public var diffusionHeadConfig: DiffusionHeadConfiguration
     public var ttsBackboneNumHiddenLayers: Int
     public var acousticVaeDim: Int
+    /// Optional 1.5B-style semantic tokenizer config (encoder-only). Absent on
+    /// 0.5B Realtime variants.
+    public var semanticTokenizerConfig: AcousticTokenizerConfiguration?
+    /// Optional 1.5B-style semantic VAE dim (typically 128). Absent on 0.5B.
+    public var semanticVaeDim: Int?
 
     enum CodingKeys: String, CodingKey {
         case decoderConfig = "decoder_config"
@@ -49,6 +54,8 @@ public struct VibeVoiceConfiguration: Codable {
         case diffusionHeadConfig = "diffusion_head_config"
         case ttsBackboneNumHiddenLayers = "tts_backbone_num_hidden_layers"
         case acousticVaeDim = "acoustic_vae_dim"
+        case semanticTokenizerConfig = "semantic_tokenizer_config"
+        case semanticVaeDim = "semantic_vae_dim"
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,6 +64,8 @@ public struct VibeVoiceConfiguration: Codable {
         acousticTokenizerConfig = try container.decode(AcousticTokenizerConfiguration.self, forKey: .acousticTokenizerConfig)
         diffusionHeadConfig = try container.decode(DiffusionHeadConfiguration.self, forKey: .diffusionHeadConfig)
         acousticVaeDim = try container.decodeIfPresent(Int.self, forKey: .acousticVaeDim) ?? 64
+        semanticTokenizerConfig = try container.decodeIfPresent(AcousticTokenizerConfiguration.self, forKey: .semanticTokenizerConfig)
+        semanticVaeDim = try container.decodeIfPresent(Int.self, forKey: .semanticVaeDim)
 
         if let ttsLayers = try container.decodeIfPresent(Int.self, forKey: .ttsBackboneNumHiddenLayers) {
             ttsBackboneNumHiddenLayers = ttsLayers
@@ -71,13 +80,22 @@ public struct VibeVoiceConfiguration: Codable {
         acousticTokenizerConfig: AcousticTokenizerConfiguration = AcousticTokenizerConfiguration(),
         diffusionHeadConfig: DiffusionHeadConfiguration = DiffusionHeadConfiguration(),
         ttsBackboneNumHiddenLayers: Int = 20,
-        acousticVaeDim: Int = 64
+        acousticVaeDim: Int = 64,
+        semanticTokenizerConfig: AcousticTokenizerConfiguration? = nil,
+        semanticVaeDim: Int? = nil
     ) {
         self.decoderConfig = decoderConfig
         self.acousticTokenizerConfig = acousticTokenizerConfig
         self.diffusionHeadConfig = diffusionHeadConfig
         self.ttsBackboneNumHiddenLayers = ttsBackboneNumHiddenLayers
         self.acousticVaeDim = acousticVaeDim
+        self.semanticTokenizerConfig = semanticTokenizerConfig
+        self.semanticVaeDim = semanticVaeDim
+    }
+
+    /// Convenience: does this config require dual-encoder voice prefill (1.5B)?
+    public var hasSemanticTokenizer: Bool {
+        semanticTokenizerConfig != nil && semanticVaeDim != nil
     }
 }
 
@@ -94,9 +112,22 @@ public class VibeVoiceStreamModel: Module {
 
     @ModuleInfo(key: "acoustic_connector") public var acousticConnector: SpeechConnector
 
+    /// Present only on 1.5B variants. Encodes reference audio into a 128-dim
+    /// semantic latent (ASR-trained, captures phonemes/content).
+    @ModuleInfo(key: "semantic_tokenizer") public var semanticTokenizer: VibeVoiceSemanticTokenizer?
+
+    /// Present only on 1.5B variants. Projects semantic latents to hidden_size
+    /// to be summed with acoustic embeddings during voice-prompt prefill.
+    @ModuleInfo(key: "semantic_connector") public var semanticConnector: SpeechConnector?
+
     @ModuleInfo(key: "prediction_head") public var predictionHead: VibeVoiceDiffusionHead
 
-    @ModuleInfo(key: "tts_eos_classifier") public var eosClassifier: EOSClassifier
+    /// 1.5B does not ship an EOS classifier — generation stops via max_tokens.
+    /// 0.5B Realtime ships one and we use it.
+    @ModuleInfo(key: "tts_eos_classifier") public var eosClassifier: EOSClassifier?
+
+    /// Set to true after weight load if the bundle contains eos_classifier weights.
+    public var hasEosClassifier: Bool = false
 
     public var speechScalingFactor: MLXArray = MLXArray(1.0)
     public var speechBiasFactor: MLXArray = MLXArray(0.0)
@@ -125,6 +156,15 @@ public class VibeVoiceStreamModel: Module {
             inputDim: config.acousticVaeDim,
             outputDim: config.decoderConfig.hiddenSize
         )
+
+        if let semConfig = config.semanticTokenizerConfig, let semDim = config.semanticVaeDim {
+            // 1.5B variant — instantiate the semantic encoder + connector.
+            _semanticTokenizer.wrappedValue = VibeVoiceSemanticTokenizer(semConfig)
+            _semanticConnector.wrappedValue = SpeechConnector(
+                inputDim: semDim,
+                outputDim: config.decoderConfig.hiddenSize
+            )
+        }
 
         _predictionHead.wrappedValue = VibeVoiceDiffusionHead(config.diffusionHeadConfig)
 
@@ -333,13 +373,17 @@ public class VibeVoiceStreamInference {
     }
 
     internal func checkEndOfSpeech() throws -> Bool {
+        // 1.5B doesn't ship an EOS classifier — generation stops via maxSpeechTokens.
+        guard let classifier = model.eosClassifier, model.hasEosClassifier else {
+            return false
+        }
         guard let ttsHidden = ttsLmLastHidden else {
             throw VibeVoiceError.modelNotInitialized(component: "TTS LM")
         }
         let lastIdx = ttsHidden.dim(1) - 1
         let eosHidden = ttsHidden[0..., lastIdx...(lastIdx), 0...].squeezed(axis: 1)
 
-        let eosLogits = model.eosClassifier(eosHidden)
+        let eosLogits = classifier(eosHidden)
         let eosProb = sigmoid(eosLogits)
         eval(eosProb)
         let prob = eosProb[0, 0].item(Float.self)

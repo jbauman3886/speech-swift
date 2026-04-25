@@ -30,6 +30,7 @@ Apple M2 Max, 64 GB, macOS 15, release build with compiled metallib.
 | **Realtime-0.5B BF16** | 20 | 17.07 s | 11.56 s | **0.68** | **1.48×** |
 | **Realtime-0.5B INT8** | 10 | 1.20 s | 0.637 s | **0.53** | **1.88×** |
 | **Realtime-0.5B INT4** | 10 | 2.27 s | 0.983 s | **0.43** | **2.31×** |
+| **1.5B INT4 (long-form)** | 10 | 26.67 s | 19.76 s | **0.74** | **1.35×** |
 
 INT4 is the fastest variant — about 35% faster RTF than BF16 at equal step count
 would predict, with INT8 falling between them. The INT4/INT8 figures use 10
@@ -45,17 +46,17 @@ warm runs are faster. Numbers are single-shot measurements, not amortized.
 | Realtime-0.5B BF16 | ✅ Measured · `microsoft/VibeVoice-Realtime-0.5B` |
 | Realtime-0.5B INT4 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT4` |
 | Realtime-0.5B INT8 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT8` |
-| 1.5B INT4 | ⚠️ Uploaded but EOS triggers prematurely · `aufklarer/VibeVoice-1.5B-MLX-INT4` |
+| 1.5B INT4 | ✅ Measured · `aufklarer/VibeVoice-1.5B-MLX-INT4` |
 | 1.5B INT8 | ⏳ Pending |
 
-> **Known issue with 1.5B INT4**: round-trip generation triggers the EOS
-> classifier after the first latent, producing ~0.13 s of silent output. Voice
-> cache loading and encoding work, and weight loading is clean — the failure is
-> in the generation loop. Likely candidates: (a) INT4 quantization too aggressive
-> for 1.5B (more layers, smaller per-group tolerance), (b) 1.5B-specific config
-> not picked up correctly (`tts_backbone_num_hidden_layers` is null in upstream
-> config and we infer 24). Investigation tracked separately. The Realtime-0.5B
-> variants are unaffected.
+The 1.5B variant requires the full 1.5B architecture: an additional
+**semantic tokenizer** (encoder-only, ASR-trained, 128-dim latent) summed
+with the acoustic stream during voice-prompt prefill, **and no
+`eos_classifier`** (1.5B uses standard token-level termination via
+`max_tokens`). Both differences are handled by `VibeVoiceTTSModel` —
+`encodeVoice` runs both encoders when `semantic_tokenizer_config` is
+present in the config, and `checkEndOfSpeech` is a no-op when the bundle
+ships no EOS classifier weights.
 
 ## Reproduction
 

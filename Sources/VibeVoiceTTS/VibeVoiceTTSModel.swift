@@ -227,20 +227,35 @@ public final class VibeVoiceTTSModel {
         )
         var accumTtsLmHidden = textTtsHidden  // accumulate full TTS-LM history
 
-        // 2) Encode reference audio → scaled latents.
+        // 2) Encode reference audio. 1.5B uses dual encoders (acoustic +
+        // semantic) summed into the same audio-position embedding; 0.5B is
+        // acoustic-only.
         let audioArr = MLXArray(audio).reshaped([1, audio.count])
         let scaledLatents = inference.model.acousticTokenizer.encode(audioArr)
         // Scaled-domain → raw-domain (acoustic_connector input space).
         let rawLatents = (scaledLatents + inference.model.speechBiasFactor) * inference.model.speechScalingFactor
         eval(rawLatents)
 
+        var semanticLatents: MLXArray? = nil
+        if let semTok = inference.model.semanticTokenizer {
+            // Semantic latents are deterministic (no VAE scaling) — feed directly
+            // to the semantic connector.
+            let s = semTok.encode(audioArr)
+            eval(s)
+            semanticLatents = s
+        }
+
         // 3) Push each speech latent through the TTS LM (one at a time).
         let numLatents = rawLatents.dim(1)
         for i in 0..<numLatents {
-            let oneLatent = rawLatents[0..., i...(i), 0...]  // [1, 1, vae_dim]
-            let acousticEmbed = inference.model.acousticConnector(oneLatent)
+            let oneAcoustic = rawLatents[0..., i...(i), 0...]  // [1, 1, vae_dim]
+            var combinedEmbed = inference.model.acousticConnector(oneAcoustic)
+            if let sem = semanticLatents, let semConn = inference.model.semanticConnector {
+                let oneSem = sem[0..., i...(i), 0...]
+                combinedEmbed = combinedEmbed + semConn(oneSem)
+            }
             let stepHidden = inference.forwardTTSLMWithAcoustic(
-                acousticEmbed: acousticEmbed,
+                acousticEmbed: combinedEmbed,
                 cache: &inference.ttsLmCache
             )
             accumTtsLmHidden = concatenated([accumTtsLmHidden, stepHidden], axis: 1)

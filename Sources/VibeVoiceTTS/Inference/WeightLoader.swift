@@ -130,6 +130,8 @@ func mapVibeVoiceWeightKeys(_ weights: [String: MLXArray]) -> [String: MLXArray]
         ("model.prediction_head.", "prediction_head."),
         ("model.acoustic_tokenizer.", "acoustic_tokenizer."),
         ("model.acoustic_connector.", "acoustic_connector."),
+        ("model.semantic_tokenizer.", "semantic_tokenizer."),
+        ("model.semantic_connector.", "semantic_connector."),
         ("model.tts_input_types.", "tts_input_types."),
         ("tts_eos_classifier.", "tts_eos_classifier."),
     ]
@@ -156,6 +158,9 @@ func mapVibeVoiceWeightKeys(_ weights: [String: MLXArray]) -> [String: MLXArray]
         if newKey.contains("acoustic_tokenizer.encoder.") {
             newKey = mapEncoderWeightKeys(newKey)
         }
+        if newKey.contains("semantic_tokenizer.encoder.") {
+            newKey = mapEncoderWeightKeys(newKey)
+        }
 
         mapped[newKey] = value
     }
@@ -180,6 +185,12 @@ func transposeConv1dWeights(_ weights: [String: MLXArray]) -> [String: MLXArray]
             }
         }
         else if key.contains("acoustic_tokenizer.encoder.") &&
+                key.hasSuffix(".weight") &&
+                value.ndim == 3 {
+            let transposedWeight = value.transposed(0, 2, 1)
+            transposed[key] = transposedWeight
+        }
+        else if key.contains("semantic_tokenizer.encoder.") &&
                 key.hasSuffix(".weight") &&
                 value.ndim == 3 {
             let transposedWeight = value.transposed(0, 2, 1)
@@ -343,6 +354,12 @@ public func loadVibeVoiceStreamModel(from directory: URL) throws -> VibeVoiceStr
     if let bf = biasFactor {
         model.speechBiasFactor = bf
     }
+
+    // 1.5B bundles do not ship `tts_eos_classifier.*` weights — the variant
+    // doesn't have an EOS classifier. Track presence so checkEndOfSpeech can
+    // skip the classifier path when the weights aren't there.
+    let hasEos = mappedWeights.keys.contains { $0.hasPrefix("tts_eos_classifier.") }
+    model.hasEosClassifier = hasEos
 
     if let manifest = quantManifest {
         VibeVoiceQuantizer.applyQuantization(
