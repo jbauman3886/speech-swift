@@ -45,8 +45,17 @@ warm runs are faster. Numbers are single-shot measurements, not amortized.
 | Realtime-0.5B BF16 | ✅ Measured · `microsoft/VibeVoice-Realtime-0.5B` |
 | Realtime-0.5B INT4 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT4` |
 | Realtime-0.5B INT8 | ✅ Measured · `aufklarer/VibeVoice-Realtime-0.5B-MLX-INT8` |
-| 1.5B INT4 | ✅ Uploaded · `aufklarer/VibeVoice-1.5B-MLX-INT4` (2.18 GB) |
+| 1.5B INT4 | ⚠️ Uploaded but EOS triggers prematurely · `aufklarer/VibeVoice-1.5B-MLX-INT4` |
 | 1.5B INT8 | ⏳ Pending |
+
+> **Known issue with 1.5B INT4**: round-trip generation triggers the EOS
+> classifier after the first latent, producing ~0.13 s of silent output. Voice
+> cache loading and encoding work, and weight loading is clean — the failure is
+> in the generation loop. Likely candidates: (a) INT4 quantization too aggressive
+> for 1.5B (more layers, smaller per-group tolerance), (b) 1.5B-specific config
+> not picked up correctly (`tts_backbone_num_hidden_layers` is null in upstream
+> config and we infer 24). Investigation tracked separately. The Realtime-0.5B
+> variants are unaffected.
 
 ## Reproduction
 
